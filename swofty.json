@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "id": "kizi.steward",
+  "name": "Realistic Stewards",
+  "version": "0.6.1",
+  "author": "Kizi",
+  "description": "AI cars get real penalties for causing collisions. Every contact is judged like real stewards: who caused it and what it cost. 5 s or 10 s with the game's own penalty; racing incidents get no action. Experimental.",
+  "license": "MIT",
+  "repository": "https://github.com/Kizikafuka/f1-25-realistic-stewards",
+  "icon": "icon.png",
+  "category": "ai",
+  "kind": [
+    "native"
+  ],
+  "compat": {
+    "game": "f1_25",
+    "launcher": ">=1.10.22",
+    "game_builds": [
+      ">=25251167"
+    ]
+  },
+  "requires": [
+    {
+      "id": "swofty.core",
+      "version": ">=0.2.13"
+    }
+  ],
+  "options": [
+    {
+      "id": "mode",
+      "type": "choice",
+      "label": "Penalties",
+      "description": "Give: the car at fault gets the game's own time penalty, shown in timing and results. Log only: nothing is given, decisions only go to the race report.",
+      "values": [
+        {
+          "value": "penalise",
+          "label": "Give penalties"
+        },
+        {
+          "value": "log",
+          "label": "Log only"
+        }
+      ],
+      "default": "penalise",
+      "binds": "native"
+    },
+    {
+      "id": "who",
+      "type": "choice",
+      "label": "Who is judged",
+      "description": "AI cars: your car is left to the game's own stewards. Everyone: you can get these penalties too.",
+      "values": [
+        {
+          "value": "ai",
+          "label": "AI cars"
+        },
+        {
+          "value": "all",
+          "label": "Everyone"
+        }
+      ],
+      "default": "ai",
+      "binds": "native"
+    },
+    {
+      "id": "strictness",
+      "type": "choice",
+      "label": "Strictness",
+      "description": "How clear the fault must be (closing speed, moving across) and how much the contact must cost the other car before a penalty.",
+      "values": [
+        {
+          "value": "lenient",
+          "label": "Lenient"
+        },
+        {
+          "value": "realistic",
+          "label": "Realistic"
+        },
+        {
+          "value": "strict",
+          "label": "Strict"
+        }
+      ],
+      "default": "realistic",
+      "binds": "native"
+    },
+    {
+      "id": "decision",
+      "type": "choice",
+      "label": "Decision time",
+      "description": "How long an incident stays under investigation before the decision. Realistic (20 s) fits the F1 Broadcast Overlay's investigation card.",
+      "values": [
+        {
+          "value": "quick",
+          "label": "At once"
+        },
+        {
+          "value": "realistic",
+          "label": "Realistic (20 s)"
+        },
+        {
+          "value": "slow",
+          "label": "Slow (60 s)"
+        }
+      ],
+      "default": "realistic",
+      "binds": "native"
+    },
+    {
+      "id": "lap1_lenient",
+      "type": "toggle",
+      "label": "Lap 1 leniency",
+      "description": "Like real stewards, first-lap contacts get one step less: 10 s becomes 5 s, 5 s becomes no further action.",
+      "default": true,
+      "binds": "native"
+    },
+    {
+      "id": "limits_strikes",
+      "type": "toggle",
+      "label": "Track limits strikes (experimental)",
+      "description": "A strike each time the game deletes a lap; warning, then 5 s. The game does not delete AI laps, so this only catches cars the game judges itself.",
+      "default": false,
+      "binds": "native"
+    },
+    {
+      "id": "limits_advantage",
+      "type": "toggle",
+      "label": "Lasting advantage (experimental)",
+      "description": "5 s for a place taken off track and not given back within 10 s. Needs the game to report the car off track, which it does not do for AI cars.",
+      "default": false,
+      "binds": "native"
+    },
+    {
+      "id": "detail_log",
+      "type": "toggle",
+      "label": "Advanced: every contact in the game log",
+      "description": "Off: the game log only gets decisions. Every contact is always in the race report (SwoftyMod/addon-storage/kizi.steward).",
+      "default": false,
+      "binds": "native",
+      "hidden": true
+    }
+  ],
+  "experimental_features": [
+    "telemetry"
+  ],
+  "operations": {
+    "native": [
+      {
+        "dll": "native/kizi_steward.dll"
+      }
+    ]
+  }
+}
