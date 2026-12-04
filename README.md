@@ -45,6 +45,17 @@ Nothing is judged under the safety car, the VSC or a red flag, in the pits, or a
 When the addon decides an incident, the game's own warning for the same contact is replaced, so there is one decision
 per incident. If the addon finds one car at fault, the game's warning for the other car is dropped.
 
+## Flashbacks
+
+The game rewinds its own state on a flashback, and since 0.6.2 the stewards follow it. Once the race runs again after
+the flashback screen:
+
+- a contact that happened after the point you went back to is forgotten, and its pending decision is dropped;
+- a penalty for a contact that still happened (before that point), which the game took away because it was given after
+  that point, is given again.
+
+While the flashback screen is open, nothing is judged or decided.
+
 ## Decision time
 
 The decision comes after the decision time: 20 s by default (Realistic), at once, or 60 s. Until then the incident is

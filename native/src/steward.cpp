@@ -614,8 +614,24 @@ struct Decision {
     uint32_t id;       // the investigation it decides
     uint8_t outcome;   // KIZI_STEWARD_OUTCOME_*
     int lap;
+    ULONGLONG contact_t;   // when the contact happened (tick): a flashback before it undoes the decision (0.6.2)
 };
 std::vector<Decision> g_decisions;
+
+// Penalties we gave (frame thread): a flashback to after the contact but before the penalty takes the penalty away in the
+// game, so it is given again (0.6.2, ectaneko's report 2026-12-04).
+struct Issued {
+    ULONGLONG contact_t, issued_t;
+    uint32_t vehicle, other, seconds, reason;
+};
+std::vector<Issued> g_issued;
+
+void give_time_penalty(uint32_t vehicle, uint32_t other, uint32_t seconds, uint32_t reason, ULONGLONG contact_t)
+{
+    issue_time_penalty(vehicle, other, seconds, reason);
+    const ULONGLONG now = GetTickCount64();
+    g_issued.push_back(Issued{contact_t ? contact_t : now, now, vehicle, other, seconds, reason});
+}
 
 // ---- our add-on events (kizi_steward_events.h): an investigation opens, its decision follows ----------------------------
 bool g_events_ok = false;
@@ -666,26 +682,30 @@ void fire_decision(uint32_t id, uint32_t car, uint32_t other, uint8_t outcome, u
 
 ULONGLONG decision_delay_ms() { return decision == "quick" ? 0 : decision == "slow" ? 60000 : 20000; }
 
-void decide_time_penalty(uint32_t vehicle, uint32_t other, uint32_t seconds, uint32_t reason, const std::string &what, uint8_t kind)
+void decide_time_penalty(uint32_t vehicle, uint32_t other, uint32_t seconds, uint32_t reason, const std::string &what, uint8_t kind,
+                         ULONGLONG contact_t = 0)
 {
     const uint32_t id = open_investigation(vehicle, other, kind);
     const int lap = lap_of(vehicle);
     const ULONGLONG d = decision_delay_ms();
+    if (!contact_t)
+        contact_t = GetTickCount64();
     if (d == 0) {
         fire_decision(id, vehicle, other, KIZI_STEWARD_OUTCOME_TIME, reason, seconds, lap);   // before the game's penalty
-        issue_time_penalty(vehicle, other, seconds, reason);
+        give_time_penalty(vehicle, other, seconds, reason, contact_t);
         return;
     }
-    g_decisions.push_back(Decision{GetTickCount64() + d, vehicle, other, seconds, reason, what, id, KIZI_STEWARD_OUTCOME_TIME, lap});
+    g_decisions.push_back(Decision{GetTickCount64() + d, vehicle, other, seconds, reason, what, id, KIZI_STEWARD_OUTCOME_TIME, lap, contact_t});
     LOG("%s: under investigation, decision in %llu s", name_of(vehicle).c_str(), static_cast<unsigned long long>(d / 1000));
 }
 
 // An incident worth a look that ends in no further action: opened now, closed after the decision time.
-void decide_no_action(uint32_t vehicle, uint32_t other, uint8_t kind, const std::string &what)
+void decide_no_action(uint32_t vehicle, uint32_t other, uint8_t kind, const std::string &what, ULONGLONG contact_t = 0)
 {
     const uint32_t id = open_investigation(vehicle, other, kind);
     const int lap = lap_of(vehicle);
-    g_decisions.push_back(Decision{GetTickCount64() + decision_delay_ms(), vehicle, other, 0, 0, what, id, KIZI_STEWARD_OUTCOME_NO_ACTION, lap});
+    g_decisions.push_back(Decision{GetTickCount64() + decision_delay_ms(), vehicle, other, 0, 0, what, id, KIZI_STEWARD_OUTCOME_NO_ACTION, lap,
+                                   contact_t ? contact_t : GetTickCount64()});
 }
 
 void decisions_frame()
@@ -717,7 +737,7 @@ void decisions_frame()
         LOG("decision %u: %s - %s", d.id, name_of(d.vehicle).c_str(), d.what.c_str());
         report(std::to_string((now - g_race_t0) / 1000) + "\tdecision\t" + name_of(d.vehicle) + "\t" + d.what);
         fire_decision(d.id, d.vehicle, d.other, KIZI_STEWARD_OUTCOME_TIME, d.reason, d.seconds, d.lap);   // before the game's penalty
-        issue_time_penalty(d.vehicle, d.other, d.seconds, d.reason);
+        give_time_penalty(d.vehicle, d.other, d.seconds, d.reason, d.contact_t);
     }
 }
 
@@ -1114,7 +1134,7 @@ void judge(const Contact &c)
         // (only when it cost the other car something: a clean hit with no consequence is just noted, so the overlay is
         // not full of investigations that end in nothing)
         if (held.empty() && (major || minor) && mode == "penalise" && !(guilty.player && who != "all"))
-            decide_no_action(guilty.v, victim.v, KIZI_STEWARD_KIND_COLLISION, why);
+            decide_no_action(guilty.v, victim.v, KIZI_STEWARD_KIND_COLLISION, why, c.t0);
         release_held(held, "no further action", int(victim.v));
         return;
     }
@@ -1144,10 +1164,10 @@ void judge(const Contact &c)
                        " s (replaces the game's own decision)");
                 const uint32_t id = open_investigation(guilty.v, victim.v, KIZI_STEWARD_KIND_COLLISION);
                 fire_decision(id, guilty.v, victim.v, KIZI_STEWARD_OUTCOME_TIME, reason, secs, guilty.lap);
-                issue_time_penalty(guilty.v, victim.v, secs, reason);
+                give_time_penalty(guilty.v, victim.v, secs, reason, c.t0);
             } else {
                 decide_time_penalty(guilty.v, victim.v, secs, reason, std::to_string(secs) + " s for causing a collision with " + nv,
-                                    KIZI_STEWARD_KIND_COLLISION);
+                                    KIZI_STEWARD_KIND_COLLISION, c.t0);
             }
             ++g_our_pens;
             return;
@@ -1156,6 +1176,230 @@ void judge(const Contact &c)
     report(std::string(head) + "\t" + cost + "\t" + what);
     LOG(VERDICT_FMT, guilty.lap, ng.c_str(), guilty.place, vd.how.c_str(), nv.c_str(), victim.place, c.source, cost, what.c_str());
     release_held(held, "stewards did not give theirs", int(victim.v));
+}
+
+// ---- flashback (0.6.2) ----------------------------------------------------------------------------------------------
+// The game rewinds its own state on a flashback (positions, its penalty list) but not ours. ectaneko, 2026-12-04: a
+// collision undone by a flashback still got our penalty (the decision was pending), and a penalty for a contact that
+// still happened vanished after a flashback to between the contact and the penalty. There is no flashback event in the
+// SDK, so: every 100 ms each racing car's total distance; most cars going backwards at once = a flashback. The
+// flashback screen scrubs back and forth, so it is handled only once the cars drive at real-time speed again for 1 s.
+// Then the moment rewound to (T) is found in the distance history, and: contacts / decisions after T are dropped, our
+// penalties for contacts before T that were given after T are given again, and the motion history is cleared.
+struct DistSample {
+    ULONGLONG t = 0;
+    float m[SWOFTY_LIVE_MAX_CARS];
+    float tl = -1;   // the session clock (time left, s; counts down and rewinds with a flashback), -1 = none (EA builds)
+};
+std::deque<DistSample> g_dist;   // the timeline as driven, oldest first, ~150 s
+DistSample g_dist_prev;          // the last sample (also while a flashback is pending)
+bool g_dist_have_prev = false;
+ULONGLONG g_dist_t = 0;
+ULONGLONG g_rw_since = 0;        // a flashback is pending since (0 = none)
+int g_rw_steady = 0;             // samples in a row at real-time speed since it was seen
+struct Reissue {
+    ULONGLONG due;
+    ULONGLONG contact_t;         // the g_issued entry: contact time + vehicle
+    uint32_t vehicle;
+};
+std::vector<Reissue> g_reissue;
+int g_flashbacks = 0;
+
+void apply_rewind(ULONGLONG T, ULONGLONG seen_at)
+{
+    ++g_flashbacks;
+    const double back_s = double(seen_at - T) / 1000.0;
+    int contacts = 0, decisions = 0, reissue = 0, undone_pens = 0;
+    for (auto it = g_pending.begin(); it != g_pending.end();) {
+        if (it->t0 > T) {
+            ++contacts;
+            it = g_pending.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = g_decisions.begin(); it != g_decisions.end();) {
+        if (it->contact_t > T) {
+            ++decisions;
+            fire_decision(it->id, it->vehicle, it->other, KIZI_STEWARD_OUTCOME_NO_ACTION, 0, 0, it->lap);
+            LOG("decision %u for %s dropped: the contact was undone by a flashback", it->id, name_of(it->vehicle).c_str());
+            report(std::to_string((GetTickCount64() - g_race_t0) / 1000) + "\tflashback\t" + name_of(it->vehicle) + "\t" + it->what +
+                   " dropped (contact undone)");
+            it = g_decisions.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = g_reissue.begin(); it != g_reissue.end();)
+        it = it->contact_t > T ? g_reissue.erase(it) : std::next(it);
+    for (size_t i = 0; i < g_issued.size();) {
+        Issued &p = g_issued[i];
+        if (p.contact_t > T) {   // undone: the game took the penalty back itself when it rewound past it
+            ++undone_pens;
+            g_issued.erase(g_issued.begin() + static_cast<std::ptrdiff_t>(i));
+            continue;
+        }
+        const bool queued = std::any_of(g_reissue.begin(), g_reissue.end(),
+                                        [&](const Reissue &r) { return r.contact_t == p.contact_t && r.vehicle == p.vehicle; });
+        if (p.issued_t > T && !queued) {   // the contact stands, the penalty was rewound away: give it again
+            ++reissue;
+            g_reissue.push_back(Reissue{GetTickCount64() + 1500, p.contact_t, p.vehicle});
+        }
+        ++i;
+    }
+    auto drop_after = [T](std::map<uint32_t, ULONGLONG> &m) {
+        for (auto it = m.begin(); it != m.end();)
+            it = it->second > T ? m.erase(it) : std::next(it);
+    };
+    drop_after(g_pair_t);
+    drop_after(g_car_pen_t);
+    {
+        std::lock_guard pk(g_pen_mx);
+        drop_after(g_recent_pen);
+        for (auto it = g_held.begin(); it != g_held.end();)
+            it = it->t > T ? g_held.erase(it) : std::next(it);
+    }
+    for (auto &car : g_hist)
+        for (Motion &m : car)
+            m.t = 0;
+    g_places.clear();
+    g_adv.clear();
+    g_breaches.clear();
+    LOG("flashback: back about %.1f s; dropped %d contact(s) and %d pending decision(s), %d penalty(ies) undone, %d to give again",
+        back_s, contacts, decisions, undone_pens, reissue);
+    report(std::to_string((GetTickCount64() - g_race_t0) / 1000) + "\tflashback\tback about " + std::to_string(int(back_s + 0.5)) + " s\t" +
+           std::to_string(contacts + decisions) + " contact(s)/decision(s) dropped, " + std::to_string(reissue) + " penalty(ies) given again");
+}
+
+// Called every frame under g_mx while a race runs.
+void rewind_watch(const live::Session &ss, ULONGLONG now)
+{
+    if (now - g_dist_t < 100)
+        return;
+    const float dt = g_dist_t ? float(now - g_dist_t) / 1000.f : 0.1f;
+    g_dist_t = now;
+    DistSample s;
+    s.t = now;
+    if (live::has(ss, SWOFTY_LIVE_SHAVE_TIME_LEFT) && ss.time_left_s > 0)
+        s.tl = ss.time_left_s;
+    // the session clock going back up = a flashback, exactly (Swofty bot, 2026-12-04: Steam builds have it)
+    const bool clock_back = g_dist_have_prev && s.tl > 0 && g_dist_prev.tl > 0 && s.tl > g_dist_prev.tl + 1.5f;
+    int n = 0, drops = 0, steady = 0, moving = 0;
+    for (uint32_t v = 0; v < live::max_cars; ++v) {
+        s.m[v] = -1;
+        if (v >= ss.cars)
+            continue;
+        auto c = live::car(v);
+        if (!c || !live::is_racer(*c) || c->result_status != 2 || live::in_pit(*c))
+            continue;
+        s.m[v] = c->total_m;
+        if (!g_dist_have_prev || g_dist_prev.m[v] < 0)
+            continue;
+        ++n;
+        const float adv = s.m[v] - g_dist_prev.m[v];
+        if (adv < -15.f)
+            ++drops;
+        const float expect = c->speed * dt;   // speed in m/s
+        if (c->speed > 5.f) {
+            ++moving;
+            if (adv > 0 && std::fabs(adv - expect) < 0.5f * expect + 1.f)
+                ++steady;
+        }
+    }
+    g_dist_prev = s;
+    g_dist_have_prev = true;
+    if (clock_back || (n >= 2 && drops >= std::max(2, n / 2))) {
+        if (!g_rw_since)
+            LOG("flashback seen (%s%d of %d cars went back): waiting until the race runs again",
+                clock_back ? "session clock went back, " : "", drops, n);
+        g_rw_since = now;
+        g_rw_steady = 0;
+        return;
+    }
+    if (g_rw_since) {
+        g_rw_steady = moving >= 2 && steady * 10 >= moving * 7 ? g_rw_steady + 1 : 0;
+        if (g_rw_steady < 10 && now - g_rw_since > 120000) {
+            LOG("flashback: the race never ran steadily again within 2 min: judging resumes without changes");
+            g_rw_since = 0;
+            g_rw_steady = 0;
+        }
+        if (g_rw_steady < 10)
+            return;   // still in the flashback screen (paused or scrubbing)
+        // the moment rewound to. With the session clock: the newest old sample whose clock is at or before where it was
+        // when the race resumed (1 s ago: the steady second already driven). Without it: per car, from the distances.
+        const ULONGLONG seen0 = g_dist.empty() ? now : g_dist.back().t;
+        if (s.tl > 0 && !g_dist.empty() && g_dist.back().tl > 0) {
+            const float target = s.tl + 1.f;
+            ULONGLONG T = g_dist.front().t;
+            for (auto it = g_dist.rbegin(); it != g_dist.rend(); ++it)
+                if (it->tl > 0 && it->tl >= target - 0.05f) {
+                    T = it->t;
+                    break;
+                }
+            g_rw_since = 0;
+            g_rw_steady = 0;
+            LOG("flashback: session clock %.1f s -> %.1f s", g_dist.back().tl, target);
+            apply_rewind(T, seen0);
+            while (!g_dist.empty() && g_dist.back().t > T)
+                g_dist.pop_back();
+            return;
+        }
+        std::vector<ULONGLONG> ts;
+        for (uint32_t v = 0; v < live::max_cars; ++v) {
+            if (s.m[v] < 0)
+                continue;
+            // where the car was 1 s ago (the steady second already driven since the flashback)
+            const float back_m = s.m[v] - std::max(0.f, live::car(v) ? live::car(v)->speed : 0.f) * 1.f;
+            ULONGLONG found = g_dist.empty() ? 0 : g_dist.front().t;
+            for (auto it = g_dist.rbegin(); it != g_dist.rend(); ++it)
+                if (it->m[v] >= 0 && it->m[v] <= back_m + 2.f) {
+                    found = it->t;
+                    break;
+                }
+            if (found)
+                ts.push_back(found);
+        }
+        const ULONGLONG seen = g_dist.empty() ? now : g_dist.back().t;
+        g_rw_since = 0;
+        g_rw_steady = 0;
+        if (ts.empty())
+            return;
+        std::nth_element(ts.begin(), ts.begin() + ts.size() / 2, ts.end());
+        const ULONGLONG T = ts[ts.size() / 2];
+        apply_rewind(T, seen);
+        while (!g_dist.empty() && g_dist.back().t > T)
+            g_dist.pop_back();   // that part of the timeline no longer happened
+        return;
+    }
+    g_dist.push_back(s);
+    while (g_dist.size() > 1500)
+        g_dist.pop_front();
+}
+
+// Penalties rewound away by a flashback, given again (frame thread, outside g_mx).
+void reissue_frame()
+{
+    if (g_reissue.empty())
+        return;
+    const ULONGLONG now = GetTickCount64();
+    for (auto it = g_reissue.begin(); it != g_reissue.end();) {
+        if (now < it->due) {
+            ++it;
+            continue;
+        }
+        auto pit = std::find_if(g_issued.begin(), g_issued.end(),
+                                [&](const Issued &p) { return p.contact_t == it->contact_t && p.vehicle == it->vehicle; });
+        if (pit != g_issued.end()) {
+            Issued &p = *pit;
+            auto c = live::car(p.vehicle);
+            if (c && live::is_racer(*c) && c->result_status == 2) {
+                LOG("flashback: %u s for %s given again (the contact still happened)", p.seconds, name_of(p.vehicle).c_str());
+                issue_time_penalty(p.vehicle, p.other, p.seconds, p.reason);
+                p.issued_t = now;
+            }
+        }
+        it = g_reissue.erase(it);
+    }
 }
 
 void frame(double, void *)
@@ -1167,8 +1411,12 @@ void frame(double, void *)
     {
         std::lock_guard lk(g_mx);
         const ULONGLONG now = GetTickCount64();
-        if (ss && race_running(*ss))
+        if (ss && race_running(*ss)) {
+            rewind_watch(*ss, now);
+            if (g_rw_since)
+                return;   // in the flashback screen: nothing is judged or decided until the race runs again
             sample_motion(*ss, now);
+        }
         if (position_contacts && ss && race_running(*ss) && now - g_prox_t >= 50) {
             g_prox_t = now;
             proximity_check();
@@ -1202,6 +1450,7 @@ void frame(double, void *)
         judge(c);
     release_old_held();
     decisions_frame();
+    reissue_frame();
 }
 
 void log_game_penalty(const char *kind, const uint8_t *inc, uint32_t reason, int seconds)
@@ -1245,6 +1494,14 @@ void on_session_start()
     g_tl_strikes = g_tl_pens = 0;
     g_inv_calls = 0;
     g_decisions.clear();
+    g_issued.clear();
+    g_reissue.clear();
+    g_dist.clear();
+    g_dist_have_prev = false;
+    g_dist_t = 0;
+    g_rw_since = 0;
+    g_rw_steady = 0;
+    g_flashbacks = 0;
     std::lock_guard pk(g_pen_mx);
     g_recent_pen.clear();
     g_dropped = 0;

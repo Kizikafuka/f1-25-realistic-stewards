@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "kizi.steward",
   "name": "Realistic Stewards",
-  "version": "0.6.1",
+  "version": "0.6.3",
   "author": "Kizi",
   "description": "AI cars get real penalties for causing collisions. Every contact is judged like real stewards: who caused it and what it cost. 5 s or 10 s with the game's own penalty; racing incidents get no action. Experimental.",
   "license": "MIT",
