@@ -1157,9 +1157,14 @@ void judge(const Contact &c)
     const bool heavy_hit = vd.closing_kmh >= 4.f * th.closing_kmh;
     // A car slowing for the pit entry makes a high closing speed out of a light touch: then the hit alone is not a
     // consequence, only a heavy one is (or a real loss before the pit entry, a puncture, a retirement).
-    const bool real_hit = !victim_pitted && (vd.closing_kmh >= 2.f * th.closing_kmh || vd.side_ms >= 2.f * th.side_ms);
+    // 0.6.5: only a rear hit counts by itself (the car pushed from behind shows no loss). A side swipe must cost something
+    // (speed, places, being knocked well off line): 0.6.4 reports gave 5 s for side touches with 0% / 0 deg / 0 places.
+    const bool real_hit = !victim_pitted && vd.closing_kmh >= 2.f * th.closing_kmh;
+    // Knocked off line: 25 deg on its own (two cars on different lines through a corner differ ~15-20 deg without any
+    // moment), 15 deg together with some speed lost.
+    const bool off_line = split >= 25.f || (split >= 15.f && rel_loss >= 0.10f);
     const bool major = out || puncture || heavy_hit || split >= 45.f || rel_loss >= th.major_loss || lost_others >= th.major_places;
-    const bool minor = !major && (real_hit || split >= 15.f || rel_loss >= th.minor_loss || lost_others >= 1 || (passed && rel_loss >= 0.10f));
+    const bool minor = !major && (real_hit || off_line || rel_loss >= th.minor_loss || lost_others >= 1 || (passed && rel_loss >= 0.10f));
     int level = 0;   // 0 no further action, 1 = 5 s, 2 = 10 s
     if (vd.clear)
         level = major ? 2 : minor ? 1 : 0;

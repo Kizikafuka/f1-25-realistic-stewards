@@ -35,7 +35,9 @@ shows in the game's penalty popup, timing, results and race control, and in Swof
    | contributed | 5 s (not on Lenient) | no further action | no further action |
    | racing incident | no further action | no further action | no further action |
 
-   Big: retired from the damage, a puncture, 50%+ more speed lost, or 3+ places lost to others. Lap 1 counts one step
+   Small: 25%+ more speed lost, a place lost to others, knocked 25+ degrees off line (15+ with some speed lost), or a
+   rear hit at twice the closing speed above. A side touch that cost nothing gets no further action. Big: retired from
+   the damage, a puncture, 50%+ more speed lost, or 3+ places lost to others. Lap 1 counts one step
    less (option). One penalty per car per 10 s.
 
 | Strictness | rear hit from | moving across | small / big speed loss | big = places lost |
