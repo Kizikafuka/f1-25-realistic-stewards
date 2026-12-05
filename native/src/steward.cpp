@@ -153,7 +153,18 @@ struct Contact {
     float oa[3]{}, ob[3]{};             // positions ~0.4 s before pa / pb: sideways movement from positions, not velocity
     float odt = 0;                      // seconds between oa/ob and pa/pb (0 = none)
     float lm_a = -1, lm_b = -1;         // lap distance (m) at pa / pb, for the road direction there (0.5.5)
+    bool pit_a = false, pit_b = false;  // the car headed into the pits during the JUDGE_MS (0.6.4): its speed after that
+                                        // and the places its stop costs are not the contact's doing
 };
+
+// The car is going into the pits or is in the pit lane (the pit limiter and the stop cost it speed and places).
+bool pitting(const live::Car &c)
+{
+    if (live::in_pit(c))
+        return true;
+    auto ps = live::pit_status(c);
+    return ps && *ps >= 1;
+}
 
 // What the stewards need to see, by strictness. closing: a rear-end counts as a clear hit from this closing speed (km/h);
 // side: sideways speed difference (m/s) that makes one car the one moving into the other; minor / major: the speed the hit
@@ -245,14 +256,33 @@ int g_tl_strikes = 0, g_tl_pens = 0;
 float len3(const float *v) { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
 float dot3(const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 
+// Driver names, kept per car once known (0.6.4): the core does not always give a name (a car that retired, the moment
+// a decision comes), and "car 19" in a decision means nothing to the player. Cleared each session.
+std::mutex g_name_mx;
+std::string g_names[live::max_cars];
+uint32_t g_name_tick = 0;
+
 std::string name_of(uint32_t v)
 {
     auto n = live::driver_name(v);
+    std::lock_guard nk(g_name_mx);
     if (n && !n->empty()) {
         auto sp = n->rfind(' ');
-        return sp == std::string::npos ? *n : n->substr(sp + 1);   // surname, like the TV graphics
+        std::string s = sp == std::string::npos ? *n : n->substr(sp + 1);   // surname, like the TV graphics
+        if (v < live::max_cars)
+            g_names[v] = s;
+        return s;
     }
+    if (v < live::max_cars && !g_names[v].empty())
+        return g_names[v];
     return "car " + std::to_string(v);
+}
+
+void clear_names()
+{
+    std::lock_guard nk(g_name_mx);
+    for (auto &s : g_names)
+        s.clear();
 }
 
 std::optional<Snap> snap(uint32_t v)
@@ -303,6 +333,8 @@ void queue_contact(uint32_t va, uint32_t vb, const char *source)
     if (live::in_pit(*c1) || live::in_pit(*c2))
         return;
     Contact c{*sa, *sb, *sa, *sb, now, source};
+    c.pit_a = pitting(*c1);   // already heading for the pit entry (pit_status 1): slowing for it
+    c.pit_b = pitting(*c2);
     // the newest sample at least 0.35 s old for both cars, and one ~0.4 s before that
     ULONGLONG pt = 0;
     for (int k = 1; k < HIST; ++k) {
@@ -339,6 +371,7 @@ void sample_motion(const live::Session &ss, ULONGLONG now)
         return;
     g_hist_t = now;
     g_hist_i = (g_hist_i + 1) % HIST;
+    ++g_name_tick;
     for (uint32_t v = 0; v < std::min<uint32_t>(ss.cars, live::max_cars); ++v) {
         Motion &m = g_hist[v][g_hist_i];
         auto c = live::car(v);
@@ -350,6 +383,15 @@ void sample_motion(const live::Session &ss, ULONGLONG now)
         std::memcpy(m.pos, c->world_pos, sizeof m.pos);
         std::memcpy(m.vel, c->world_vel, sizeof m.vel);
         m.lap_m = c->lap_m;
+        if (g_name_tick % 20 == v % 20) {   // every 2 s, spread over the cars: learn the name while the car is running
+            bool known;
+            {
+                std::lock_guard nk(g_name_mx);
+                known = !g_names[v].empty();
+            }
+            if (!known)
+                name_of(v);
+        }
         // the flow map: racing cars at speed, not in the pit lane, not pointing the wrong way (a spin)
         const float hs = std::hypot(m.vel[0], m.vel[2]);
         const int k = int(c->lap_m / FLOW_STEP);
@@ -1097,6 +1139,13 @@ void judge(const Contact &c)
         passed = guilty.place > victim.place && now_g->position < now_v->position;   // the car at fault took the place
         lost_others = std::max(0, now_v->position - victim.place - (passed ? 1 : 0));
     }
+    // The hit car went into the pits in the judge window (0.6.4): the places its stop costs, and being "passed" while it
+    // slows for the pit entry, are the stop's doing, not the contact's (its speed after pit entry is already left out).
+    const bool victim_pitted = vd.at_fault == 0 ? c.pit_b : c.pit_a;
+    if (victim_pitted) {
+        lost_others = 0;
+        passed = false;
+    }
     // Knocked off line: how far the two cars' directions split after the contact, beyond how they ran before it (only when
     // the hit car came off worse, not when the car at fault spun itself).
     float base = 0;
@@ -1106,7 +1155,9 @@ void judge(const Contact &c)
     // The hit itself: a rear hit at 2x the closing speed that makes it a clear fault is a real hit, at 4x a heavy one (a car
     // pushed from behind speeds up, so speed loss alone misses it).
     const bool heavy_hit = vd.closing_kmh >= 4.f * th.closing_kmh;
-    const bool real_hit = vd.closing_kmh >= 2.f * th.closing_kmh || vd.side_ms >= 2.f * th.side_ms;
+    // A car slowing for the pit entry makes a high closing speed out of a light touch: then the hit alone is not a
+    // consequence, only a heavy one is (or a real loss before the pit entry, a puncture, a retirement).
+    const bool real_hit = !victim_pitted && (vd.closing_kmh >= 2.f * th.closing_kmh || vd.side_ms >= 2.f * th.side_ms);
     const bool major = out || puncture || heavy_hit || split >= 45.f || rel_loss >= th.major_loss || lost_others >= th.major_places;
     const bool minor = !major && (real_hit || split >= 15.f || rel_loss >= th.minor_loss || lost_others >= 1 || (passed && rel_loss >= 0.10f));
     int level = 0;   // 0 no further action, 1 = 5 s, 2 = 10 s
@@ -1121,7 +1172,7 @@ void judge(const Contact &c)
     char cost[260];
     snprintf(cost, sizeof cost, "closing %.0f km/h, side %.1f m/s; %s lost %.0f%% more speed than %s, knocked %.0f deg off line, %d place(s) to others%s%s%s%s",
              vd.closing_kmh, vd.side_ms, nv.c_str(), rel_loss * 100.f, ng.c_str(), split, lost_others, passed ? ", was passed by it" : "",
-             puncture ? ", PUNCTURE" : "", out ? ", RETIRED" : "", lap1 ? " (lap 1)" : "");
+             puncture ? ", PUNCTURE" : "", out ? ", RETIRED" : "", lap1 ? " (lap 1)" : victim_pitted ? " (it pitted)" : "");
 #define VERDICT_FMT "lap %d: %s (P%d) %s %s (P%d) [%s]: %s -> %s"
     if (level == 0) {
         ++g_noted;
@@ -1427,11 +1478,16 @@ void frame(double, void *)
             g_breaches.clear();
         for (auto it = g_pending.begin(); it != g_pending.end();) {
             auto ca = live::car(it->a.v), cb = live::car(it->b.v);
-            if (ca)
+            // once a car heads into the pits its speed (pit limiter, the stop) is no longer the contact's doing
+            if (ca && !it->pit_a && pitting(*ca))
+                it->pit_a = true;
+            if (cb && !it->pit_b && pitting(*cb))
+                it->pit_b = true;
+            if (ca && !it->pit_a)
                 it->min_a = std::min(it->min_a, len3(ca->world_vel));
-            if (cb)
+            if (cb && !it->pit_b)
                 it->min_b = std::min(it->min_b, len3(cb->world_vel));
-            if (ca && cb) {
+            if (ca && cb && !it->pit_a && !it->pit_b) {   // turning into the pit entry is not being knocked off line
                 const float sa = len3(ca->world_vel), sb = len3(cb->world_vel);
                 if (sa > 5.f && sb > 5.f) {
                     const float cs = std::clamp(dot3(ca->world_vel, cb->world_vel) / (sa * sb), -1.f, 1.f);
@@ -1496,6 +1552,7 @@ void on_session_start()
     g_decisions.clear();
     g_issued.clear();
     g_reissue.clear();
+    clear_names();
     g_dist.clear();
     g_dist_have_prev = false;
     g_dist_t = 0;

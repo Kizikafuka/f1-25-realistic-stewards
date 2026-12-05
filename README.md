@@ -23,6 +23,10 @@ shows in the game's penalty popup, timing, results and race control, and in Swof
    - places lost to other cars (the place taken by the car at fault is just the pass);
    - a puncture, or retiring from the damage. A car that retires with a mechanical failure (for example a Canned
      Events failure) was not put out by the contact, so that never counts against anyone.
+
+   If the other car goes into the pits, what happens from its pit entry on (the pit limiter, the places its stop
+   costs, turning into the pit lane) is not counted. A hard closing speed on a car slowing for the pit entry is not a
+   consequence by itself either.
 4. **Decision**, following the F1 guidelines (a penalty only when a driver is wholly or mainly to blame):
 
    | | big consequence | small consequence | none |
